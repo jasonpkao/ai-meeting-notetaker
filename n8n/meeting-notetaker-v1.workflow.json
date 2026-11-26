@@ -1,0 +1,555 @@
+{
+  "name": "iPhone 語音備忘錄 → 轉錄摘要存檔",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "<YOUR_WEBHOOK_PATH>",
+        "responseMode": "onReceived",
+        "options": {},
+        "authentication": "headerAuth"
+      },
+      "id": "42913e8b-1314-4377-a2e0-98279dcdaf43",
+      "name": "Webhook - 收音檔",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').item.json.mistralBase }}/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $('Config').item.json.llmModel, temperature: 0.2, response_format: { type: \"json_object\" }, messages: [ { role: \"system\", content: \"你是會議記錄整理助手。以下是一份會議逐字稿，請只根據逐字稿內容整理，不要自己延伸或猜測。請一律使用繁體中文（台灣用語）撰寫，英文專有名詞保留原文。\\n\\n只輸出一個 JSON 物件，不要輸出任何其他文字，欄位如下：\\n{\\n  \\\"title\\\": \\\"本場會議的主旨，8 到 20 個字，具體點出這場會議在談什麼，不要包含日期，不要用「會議」「會議記錄」這類空泛的字當標題\\\",\\n  \\\"summary\\\": \\\"一段話摘要（2 到 4 句）\\\",\\n  \\\"discussion_points\\\": [\\\"討論重點，每項一句話\\\"],\\n  \\\"decisions\\\": [\\\"決議事項，每項一句話\\\"],\\n  \\\"action_items\\\": [{\\\"task\\\": \\\"待辦事項\\\", \\\"owner\\\": \\\"負責人；逐字稿沒提到就填「未指定」\\\"}],\\n  \\\"open_questions\\\": [\\\"未解決的問題，每項一句話\\\"],\\n  \\\"participants\\\": [\\\"逐字稿中有明確提到姓名的與會者\\\"]\\n}\\n\\n所有欄位都必須出現。沒有內容的陣列請給空陣列 []。participants 只放逐字稿明確提到的人名，沒有就給 []，不要猜測。所有字串內容都不要使用 Markdown 符號（例如 # * ` 或開頭的 - ）。\\n\\n逐字稿可能會用「說話者1：」「說話者2：」標示不同的說話者。若有標示，待辦事項的負責人只有在逐字稿明確能對應到姓名時才使用姓名（例如該說話者自稱或被他人點名），否則請寫「說話者1」這樣的標記；不要猜測姓名與說話者的對應。\" }, { role: \"user\", content: $('整理逐字稿文字').item.json.transcript } ] }) }}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "id": "2b738bac-6a15-498e-92e2-80b29ea7c229",
+      "name": "LLM 整理會議記錄",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "const resp = $input.item.json;\nlet raw = resp.choices && resp.choices[0] && resp.choices[0].message ? resp.choices[0].message.content : '';\nif (!raw || !raw.trim()) throw new Error('LLM 沒有回傳摘要內容');\n\nlet data;\ntry {\n  const start = raw.indexOf('{');\n  const end = raw.lastIndexOf('}');\n  data = JSON.parse(raw.slice(start, end + 1));\n} catch (e) {\n  throw new Error('LLM 回傳的不是有效的 JSON，無法排版：' + raw.slice(0, 200));\n}\n\nconst clean = (v) => {\n  if (v && typeof v === 'object') v = Object.values(v).join(' ');\n  return String(v == null ? '' : v).replace(/[*#`]/g, '').replace(/^\\s*[-•]\\s+/, '').replace(/\\s+/g, ' ').trim();\n};\nconst list = (a) => (Array.isArray(a) ? a : []).map(clean).filter(Boolean);\nconst numbered = (a) => (a.length ? a.map((t, i) => `  ${i + 1}. ${t}`).join('\\n') : '  （無）');\n\nconst summaryText = clean(data.summary) || '（無）';\nconst points = list(data.discussion_points);\nconst decisions = list(data.decisions);\nconst questions = list(data.open_questions);\nconst participantsArr = list(data.participants);\nconst actions = (Array.isArray(data.action_items) ? data.action_items : [])\n  .map((a) => ({ task: clean(a && a.task !== undefined ? a.task : a), owner: clean(a && a.owner) || '未指定' }))\n  .filter((a) => a.task);\nconst actionText = actions.length ? actions.map((a) => `  ▫️ ${a.task}（負責人：${a.owner}）`).join('\\n') : '  （無）';\nconst info = $('整理逐字稿文字').item.json;\nlet participants = participantsArr.length ? participantsArr.join('、') : '未提及';\nif (info.speakerCount > 0) participants += `（偵測到 ${info.speakerCount} 位說話者）`;\nconst safe = (v) => clean(v).replace(/[\\\\/:?\"<>|]/g, ' ').replace(/\\s+/g, ' ').trim();\nconst cal = safe($('選擇會議標題').item.json.calendarTitle).slice(0, 60);\nconst ov = safe($('整理檔案資訊').item.json.titleOverride || '').slice(0, 60);\nconst topic = ov || cal || safe(data.title).slice(0, 40) || '會議記錄';\nconst titleSource = ov ? '手動指定' : (cal ? '行事曆' : 'AI 命名');\nconst bar = '━━━━━━━━━━━━━━';\nconst summary = [\n  `📋 ${topic}`,\n  `📅 ${info.dateStr}`,\n  bar,\n  '',\n  '📝 摘要',\n  `  ${summaryText}`,\n  '',\n  '💬 討論重點',\n  numbered(points),\n  '',\n  '✅ 決議事項',\n  numbered(decisions),\n  '',\n  '📌 待辦事項與負責人',\n  actionText,\n  '',\n  '❓ 未解決的問題',\n  numbered(questions),\n  '',\n  '👥 與會者',\n  `  ${participants}`,\n].join('\\n');\n\nconst cut = (s, n) => (s.length > n ? s.slice(0, n) + '\\n…（完整內容請見 Google Drive 會議記錄檔）' : s);\nreturn {\n  json: {\n    summary,\n    summaryNotion: cut(summary, 1900),\n    summaryTelegram: cut(summary, 3400) + `\\n\\nℹ️ 標題：${titleSource}｜錄製時間依據：${info.timeSource}`,\n    participants: participants.slice(0, 1900),\n    transcript: info.transcript,\n    dateStr: info.dateStr,\n    topic,\n    titleSource,\n    timeSource: info.timeSource,\n    defaultTopic: `${info.dateStr}_${topic}`\n  }\n};"
+      },
+      "id": "c9cb5966-728f-4f07-bcea-8d682a53f4d0",
+      "name": "擷取摘要文字",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "databasePage",
+        "operation": "create",
+        "databaseId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Config').item.json.notionDatabaseId }}"
+        },
+        "title": "={{ $('擷取摘要文字').item.json.defaultTopic }}",
+        "propertiesUi": {
+          "propertyValues": [
+            {
+              "key": "摘要|rich_text",
+              "textContent": "={{ $('擷取摘要文字').item.json.summaryNotion }}"
+            },
+            {
+              "key": "日期|date",
+              "date": "={{ $('擷取摘要文字').item.json.dateStr }}"
+            },
+            {
+              "key": "會議參與者|rich_text",
+              "textContent": "={{ $('擷取摘要文字').item.json.participants }}"
+            },
+            {
+              "key": "逐字稿連結|url",
+              "urlValue": "={{ $('Drive - 上傳逐字稿').item.json.webViewLink }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "d2814107-aae9-462b-b602-9fa59bcf5e15",
+      "name": "Notion - 建立會議記錄",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [
+        2420,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "toText",
+        "sourceProperty": "transcript",
+        "options": {
+          "fileName": "={{ $('擷取摘要文字').item.json.defaultTopic }}_逐字稿.txt",
+          "mimeType": "text/plain"
+        }
+      },
+      "id": "8dcb2225-0498-4150-a633-b8292a859daa",
+      "name": "逐字稿轉檔",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        1980,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "upload",
+        "name": "={{ $('擷取摘要文字').item.json.defaultTopic }}_逐字稿.txt",
+        "folderId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Config').item.json.driveFolderId }}"
+        },
+        "options": {}
+      },
+      "id": "7100dac2-be53-4784-b113-6237f7fafdfa",
+      "name": "Drive - 上傳逐字稿",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        2200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "toText",
+        "sourceProperty": "summary",
+        "options": {
+          "fileName": "={{ $('擷取摘要文字').item.json.defaultTopic }}_會議記錄.md",
+          "mimeType": "text/markdown"
+        }
+      },
+      "id": "069d4305-d7e0-458e-98a2-3e0adffdbd40",
+      "name": "會議記錄轉檔",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        1980,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "upload",
+        "name": "={{ $('擷取摘要文字').item.json.defaultTopic }}_會議記錄.md",
+        "folderId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Config').item.json.driveFolderId }}"
+        },
+        "options": {}
+      },
+      "id": "a2b8f2b2-0e0d-406b-bc81-058a222af711",
+      "name": "Drive - 上傳會議記錄",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        2200,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Config').item.json.telegramChatId }}",
+        "text": "=✅ 會議記錄整理完成\n\n{{ $('擷取摘要文字').item.json.summaryTelegram }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "7a90a260-20ad-42f6-9c92-ea1ca6488f9a",
+      "name": "Telegram - 完成通知",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2640,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "<TELEGRAM_CHAT_ID>",
+        "text": "=❌ 會議記錄處理失敗\n卡在節點：{{ $json.execution.lastNodeExecuted }}\n錯誤訊息：{{ $json.execution.error.message }}\n請到 n8n 的 Executions 查看詳情。",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "6a5da1a9-4d8e-4d0d-802f-1ca7e39f10ab",
+      "name": "Telegram - 失敗通知",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "const cfg = {\n  mistralBase: 'https://api.mistral.ai',\n  asrModel: 'voxtral-mini-latest',\n  llmModel: 'ministral-14b-latest',\n  notionDatabaseId: '<NOTION_DATABASE_ID>',\n  driveFolderId: '<GOOGLE_DRIVE_FOLDER_ID>',\n  telegramChatId: '<TELEGRAM_CHAT_ID>',\n};\nreturn { json: cfg, binary: $input.item.binary };"
+      },
+      "id": "d9e584d6-9407-4b46-a817-1c4f4bc4bfcc",
+      "name": "Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "const item = $input.item;\nconst bins = item.binary || {};\nconst key = bins.audio ? 'audio' : (bins.data ? 'data' : null);\nif (!key) throw new Error('沒有收到音檔，請確認捷徑的「要求本文」設定，並讓 n8n 處於 Execute workflow 等待狀態');\nconst bin = bins[key];\nconst map = { mpeg: 'mp3', 'x-m4a': 'm4a', mp4: 'm4a', 'x-wav': 'wav', 'octet-stream': 'm4a' };\nconst sub = bin.mimeType ? bin.mimeType.split('/').pop() : 'm4a';\nif (!bin.fileName || !bin.fileName.includes('.')) {\n  bin.fileName = 'audio.' + (map[sub] || sub);\n}\nconst meta = null;\nlet recordedAt = null;\nlet titleOverride = '';\ntry {\n  const wh = $('Webhook - 收音檔').item.json;\n  const q = wh.query || {};\n  const b = wh.body || {};\n  recordedAt = b.recordedAt || q.recordedAt || null;\n  titleOverride = String(b.title || q.title || '').trim();\n} catch (e) { recordedAt = null; }\nconst dateStr = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });\nreturn { json: { dateStr, defaultTopic: `${dateStr}_會議記錄`, meta, recordedAt, titleOverride }, binary: { audio: bin } };"
+      },
+      "id": "dbddfe80-6c6f-41b6-8610-4179816433c3",
+      "name": "整理檔案資訊",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').item.json.mistralBase }}/v1/audio/transcriptions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "audio"
+            },
+            {
+              "name": "model",
+              "value": "={{ $('Config').item.json.asrModel }}"
+            },
+            {
+              "name": "diarize",
+              "value": "true"
+            },
+            {
+              "name": "timestamp_granularities",
+              "value": "segment"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 900000
+        }
+      },
+      "id": "eef45a24-aab9-4e67-8fe0-0222549d421b",
+      "name": "送出轉錄",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "const resp = $input.item.json;\nconst segs = Array.isArray(resp.segments) ? resp.segments : [];\nconst idOf = (s) => (s.speaker_id != null ? s.speaker_id : (s.speaker != null ? s.speaker : (s.speaker_label != null ? s.speaker_label : null)));\nlet transcript = (resp.text || '').trim();\nlet speakerCount = 0;\nif (segs.length && segs.some((s) => idOf(s) != null)) {\n  const label = {};\n  const paras = [];\n  for (const s of segs) {\n    const id = idOf(s);\n    const key = id == null ? '?' : String(id);\n    if (!(key in label)) label[key] = key === '?' ? '未識別' : '說話者' + (Object.keys(label).filter((k) => k !== '?').length + 1);\n    const text = (s.text || '').trim();\n    if (!text) continue;\n    const last = paras[paras.length - 1];\n    if (last && last.key === key) {\n      last.text += (/[A-Za-z0-9.,!?;:]$/.test(last.text) && /^[A-Za-z0-9]/.test(text) ? ' ' : '') + text;\n    } else {\n      paras.push({ key, text });\n    }\n  }\n  if (paras.length) {\n    transcript = paras.map((p) => label[p.key] + '：' + p.text).join('\\n');\n    speakerCount = Object.keys(label).filter((k) => k !== '?').length;\n  }\n}\nif (!transcript) throw new Error('轉錄結果是空的，請檢查音檔內容或 Mistral 回傳');\nconst info = $('整理檔案資訊').item.json;\nconst meta = info.meta || null;\nconst lastEnd = segs.length ? Number(segs[segs.length - 1].end) || 0 : 0;\nconst durationSec = Number(resp.usage && resp.usage.prompt_audio_seconds) || (meta && meta.durationSec) || lastEnd || 0;\nconst D = durationSec * 1000;\nconst now = Date.now();\nconst plausible = (ms) => ms && ms > Date.UTC(2015, 0, 1) && ms < now + 86400000;\nlet startMs, timeSource;\nconst param = info.recordedAt ? Date.parse(info.recordedAt) : NaN;\nif (plausible(param)) {\n  startMs = param; timeSource = '捷徑提供';\n} else if (meta && plausible(meta.createdMs)) {\n  const span = meta.modifiedMs ? meta.modifiedMs - meta.createdMs : 0;\n  if (D > 30000 && Math.abs(span - D) <= D * 0.25) { startMs = meta.createdMs; timeSource = '檔案內建'; }\n  else { startMs = (meta.modifiedMs && plausible(meta.modifiedMs) ? meta.modifiedMs : meta.createdMs) - D; timeSource = '檔案內建（視為結束時間）'; }\n} else {\n  startMs = now - D; timeSource = '上傳時間推算';\n}\nconst endMs = startMs + D;\nconst dateStr = new Date(startMs).toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });\nreturn { json: { transcript, speakerCount, dateStr, defaultTopic: `${dateStr}_會議記錄`, recStartIso: new Date(startMs).toISOString(), recEndIso: new Date(endMs).toISOString(), timeSource, durationSec } };"
+      },
+      "id": "9dfdaf63-7dd7-4bea-a7d0-1d35715edd82",
+      "name": "整理逐字稿文字",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "42599ff0-3de8-4d42-92b8-d98177594dae",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://www.googleapis.com/calendar/v3/calendars/primary/events",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "timeMin",
+              "value": "={{ new Date(Date.parse($json.recStartIso) - 900000).toISOString() }}"
+            },
+            {
+              "name": "timeMax",
+              "value": "={{ new Date(Date.parse($json.recEndIso) + 900000).toISOString() }}"
+            },
+            {
+              "name": "singleEvents",
+              "value": "true"
+            },
+            {
+              "name": "orderBy",
+              "value": "startTime"
+            },
+            {
+              "name": "maxResults",
+              "value": "50"
+            },
+            {
+              "name": "fields",
+              "value": "items(summary,status,eventType,start,end,attendees(self,responseStatus))"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "84bbdb19-4a50-4e71-9770-c99b5a1991be",
+      "name": "查詢行事曆",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "const info = $('整理逐字稿文字').item.json;\nconst resp = $input.item.json || {};\nconst items = Array.isArray(resp.items) ? resp.items : [];\nconst s = Date.parse(info.recStartIso);\nconst e = Date.parse(info.recEndIso);\nlet best = null;\nlet bestOv = 0;\nfor (const ev of items) {\n  if (!ev || ev.status === 'cancelled') continue;\n  if (ev.eventType && ev.eventType !== 'default') continue;\n  if (!ev.start || !ev.start.dateTime || !ev.end || !ev.end.dateTime) continue;\n  const me = (ev.attendees || []).find((a) => a.self);\n  if (me && me.responseStatus === 'declined') continue;\n  const es = Date.parse(ev.start.dateTime);\n  const ee = Date.parse(ev.end.dateTime);\n  const ov = Math.min(e, ee) - Math.max(s, es);\n  if (ov > bestOv) { bestOv = ov; best = ev; }\n}\nlet calendarTitle = '';\nif (best) {\n  const evDur = Date.parse(best.end.dateTime) - Date.parse(best.start.dateTime);\n  const recDur = e - s;\n  if (bestOv >= Math.min(recDur, evDur) * 0.4 && bestOv >= 120000) calendarTitle = String(best.summary || '').trim();\n}\nreturn { json: { calendarTitle, calendarChecked: !resp.error, calendarError: resp.error ? String((resp.error.message || resp.error)).slice(0, 200) : '' } };"
+      },
+      "id": "e5cdc667-ed6e-466f-b3b8-586cbfd7e3d6",
+      "name": "選擇會議標題",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - 收音檔": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "整理檔案資訊",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "整理檔案資訊": {
+      "main": [
+        [
+          {
+            "node": "送出轉錄",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "送出轉錄": {
+      "main": [
+        [
+          {
+            "node": "整理逐字稿文字",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "整理逐字稿文字": {
+      "main": [
+        [
+          {
+            "node": "查詢行事曆",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM 整理會議記錄": {
+      "main": [
+        [
+          {
+            "node": "擷取摘要文字",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "擷取摘要文字": {
+      "main": [
+        [
+          {
+            "node": "逐字稿轉檔",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "會議記錄轉檔",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "逐字稿轉檔": {
+      "main": [
+        [
+          {
+            "node": "Drive - 上傳逐字稿",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Drive - 上傳逐字稿": {
+      "main": [
+        [
+          {
+            "node": "Notion - 建立會議記錄",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notion - 建立會議記錄": {
+      "main": [
+        [
+          {
+            "node": "Telegram - 完成通知",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "會議記錄轉檔": {
+      "main": [
+        [
+          {
+            "node": "Drive - 上傳會議記錄",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Telegram - 失敗通知",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "查詢行事曆": {
+      "main": [
+        [
+          {
+            "node": "選擇會議標題",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "選擇會議標題": {
+      "main": [
+        [
+          {
+            "node": "LLM 整理會議記錄",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

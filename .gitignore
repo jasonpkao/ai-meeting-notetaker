@@ -1,0 +1,27 @@
+# secrets
+.env
+.env.*
+!.env.example
+credentials.json
+*token*.json
+*.pem
+*.key
+
+# recordings, transcripts, runtime data, outputs — never commit
+server/data/
+data/
+output/
+*.m4a
+*.mp3
+*.wav
+*.caf
+*.log
+*.sqlite
+
+# python
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store

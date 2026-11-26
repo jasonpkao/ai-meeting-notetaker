@@ -1,0 +1,29 @@
+[Unit]
+Description=meeting-api（會議錄音摘要 v2）
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=meeting-api
+Group=meeting-api
+WorkingDirectory=/opt/meeting-summarizer/server
+EnvironmentFile=/etc/meeting-api/meeting-api.env
+Environment=MEETING_API_ENV_FILE=/etc/meeting-api/meeting-api.env
+Environment=MEETING_DATA_DIR=/var/lib/meeting-api
+ExecStart=/opt/meeting-summarizer/server/.venv/bin/python -m meeting_api.app
+Restart=on-failure
+RestartSec=10
+# 記憶體保護：OOM 只會停掉本服務，不波及同主機的其他服務（例如 n8n）
+MemoryMax=400M
+MemoryHigh=300M
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/meeting-api
+
+[Install]
+WantedBy=multi-user.target

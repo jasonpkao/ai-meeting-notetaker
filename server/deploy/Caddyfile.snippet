@@ -1,0 +1,7 @@
+# Add inside your existing site block (e.g. notes.example.com { ... }), before any other reverse_proxy.
+handle_path /meeting-api/* {
+	request_body {
+		max_size 60MB
+	}
+	reverse_proxy 127.0.0.1:8787
+}
